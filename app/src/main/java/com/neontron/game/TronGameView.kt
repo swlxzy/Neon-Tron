@@ -25,11 +25,11 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private var running = false
     private val stateLock = Any()
 
-    // Ekran ve arena boyutları
-    private var viewW = 1080f
-    private var viewH = 2200f
-    private var hudHeight = 140f
-    private var dpadAreaTop = 1600f
+    // Ekran ve yatay (landscape) arena boyutları
+    private var viewW = 2200f
+    private var viewH = 1080f
+    private var leftPanelW = 420f
+    private var rightPanelW = 260f
     private var arenaRect = RectF()
     private var cellSize = 18f
 
@@ -62,7 +62,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private var trailBitmap: Bitmap? = null
     private var trailCanvas: Canvas? = null
 
-    // Dokunmatik D-pad / Joystick geometrisi
+    // Dokunmatik D-pad / Joystick (sol başparmak alanı)
     private var dpadCenterX = 0f
     private var dpadCenterY = 0f
     private var dpadRadius = 170f
@@ -71,14 +71,15 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private var swipeStartY = 0f
     private var isSwiping = false
 
-    // Menü butonları
+    // Butonlar
     private val playerCountButtons = ArrayList<Pair<Int, RectF>>(7)
     private val diffButtons = ArrayList<Pair<Difficulty, RectF>>(3)
     private val playButtonRect = RectF()
     private val retryButtonRect = RectF()
     private val menuButtonRect = RectF()
+    private val inGameMenuRect = RectF()
 
-    // Boya araçları (Paint nesnelerini önceden oluştur -> zero-GC)
+    // Boya araçları (zero-GC)
     private val bgPaint = Paint().apply { color = Color.parseColor("#060913") }
     private val arenaBgPaint = Paint().apply { color = Color.parseColor("#080D1C") }
     private val gridLinePaint = Paint().apply {
@@ -89,7 +90,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private val borderGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#4400F0FF")
         style = Paint.Style.STROKE
-        strokeWidth = 10f
+        strokeWidth = 9f
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00F0FF")
@@ -132,7 +133,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         strokeWidth = 3f
     }
     private val dpadArrowPath = Path()
-    private val tempRect = RectF()
 
     init {
         holder.addCallback(this)
@@ -144,11 +144,12 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
         synchronized(stateLock) {
             viewW = width.toFloat()
             viewH = height.toFloat()
             calculateLayout()
-            if (gameState == GameState.PLAYING || gameState == GameState.COUNTDOWN) {
+            if (gameState == GameState.PLAYING || gameState == GameState.COUNTDOWN || gameState == GameState.GAME_OVER) {
                 rebuildTrailBitmap()
             }
         }
@@ -167,11 +168,14 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     fun pauseGame() {
         running = false
-        try {
-            gameThread?.join(500)
-        } catch (_: InterruptedException) {
-        }
+        val t = gameThread
         gameThread = null
+        if (t != null && t != Thread.currentThread()) {
+            try {
+                t.join(500)
+            } catch (_: InterruptedException) {
+            }
+        }
     }
 
     override fun run() {
@@ -187,7 +191,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             drawFrame()
 
             val elapsed = SystemClock.uptimeMillis() - now
-            val sleepMs = (16L - elapsed).coerceAtLeast(2L) // Hedef: sabit 60 FPS
+            val sleepMs = (16L - elapsed).coerceAtLeast(2L) // Sabit 60 FPS
             try {
                 Thread.sleep(sleepMs)
             } catch (_: InterruptedException) {
@@ -196,66 +200,77 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     }
 
     private fun calculateLayout() {
-        hudHeight = (viewH * 0.085f).coerceIn(100f, 170f)
-        val controlSpace = (viewH * 0.25f).coerceIn(300f, 520f)
-        dpadAreaTop = viewH - controlSpace
+        // Yatay (Landscape) düzen: Solda Joystick/D-pad, Ortada geniş Arena, Sağda HUD
+        leftPanelW = (viewW * 0.21f).coerceIn(280f, 470f)
+        rightPanelW = (viewW * 0.13f).coerceIn(170f, 290f)
 
-        val availW = viewW - 44f
-        val availH = dpadAreaTop - hudHeight - 28f
+        val padY = (viewH * 0.045f).coerceIn(22f, 52f)
+        val availW = (viewW - leftPanelW - rightPanelW - 36f).coerceAtLeast(200f)
+        val availH = (viewH - padY * 2f).coerceAtLeast(160f)
 
         cellSize = min(availW / config.cols.toFloat(), availH / config.rows.toFloat())
         val arenaW = cellSize * config.cols
         val arenaH = cellSize * config.rows
-        val left = (viewW - arenaW) / 2f
-        val top = hudHeight + (availH - arenaH) / 2f + 8f
+        val left = leftPanelW + (availW - arenaW) / 2f + 12f
+        val top = padY + (availH - arenaH) / 2f
         arenaRect.set(left, top, left + arenaW, top + arenaH)
 
-        // D-pad konumu (alt orta)
-        dpadCenterX = viewW / 2f
-        dpadCenterY = dpadAreaTop + controlSpace * 0.50f
-        dpadRadius = (min(viewW * 0.36f, controlSpace * 0.44f)).coerceIn(120f, 220f)
+        // Sol alt başparmak joystick konumu
+        dpadCenterX = leftPanelW * 0.50f
+        dpadCenterY = viewH * 0.56f
+        dpadRadius = (min(leftPanelW * 0.42f, viewH * 0.28f)).coerceIn(105f, 195f)
+
+        // Sağ paneldeki mini MENÜ butonu
+        val menuPad = 24f
+        val mLeft = viewW - rightPanelW + menuPad
+        val mRight = viewW - menuPad
+        val mBottom = viewH - 36f
+        val mTop = mBottom - (viewH * 0.095f).coerceIn(64f, 100f)
+        inGameMenuRect.set(mLeft, mTop, mRight, mBottom)
 
         calculateMenuButtons()
     }
 
     private fun calculateMenuButtons() {
-        val marginX = viewW * 0.08f
+        val marginX = viewW * 0.07f
         val contentW = viewW - marginX * 2f
 
-        // Oyuncu sayısı butonları (2..8)
+        // Oyuncu sayısı butonları (2..8) - tek yatay satır
         playerCountButtons.clear()
-        val countBtnGap = 12f
+        val countBtnGap = 14f
         val countBtnW = (contentW - countBtnGap * 6f) / 7f
-        val countY = viewH * 0.43f
-        val countH = (viewH * 0.068f).coerceIn(72f, 118f)
+        val countY = viewH * 0.39f
+        val countH = (viewH * 0.125f).coerceIn(70f, 128f)
         for (i in 0..6) {
             val left = marginX + i * (countBtnW + countBtnGap)
             playerCountButtons.add((i + 2) to RectF(left, countY, left + countBtnW, countY + countH))
         }
 
-        // Zorluk butonları (KOLAY / ORTA / ZEKİ)
+        // Alt satır: Solda zorluk seçimleri, Sağda büyük OYNA butonu
+        val rowY = viewH * 0.65f
+        val rowH = (viewH * 0.145f).coerceIn(82f, 140f)
+
+        val diffAreaW = contentW * 0.60f
+        val diffGap = 14f
+        val diffW = (diffAreaW - diffGap * 2f) / 3f
         diffButtons.clear()
-        val diffGap = 18f
-        val diffW = (contentW - diffGap * 2f) / 3f
-        val diffY = viewH * 0.59f
-        val diffH = (viewH * 0.068f).coerceIn(72f, 118f)
         Difficulty.values().forEachIndexed { idx, diff ->
             val left = marginX + idx * (diffW + diffGap)
-            diffButtons.add(diff to RectF(left, diffY, left + diffW, diffY + diffH))
+            diffButtons.add(diff to RectF(left, rowY, left + diffW, rowY + rowH))
         }
 
-        // OYNA butonu
-        val playW = contentW * 0.80f
-        val playH = (viewH * 0.085f).coerceIn(96f, 145f)
-        val playTop = viewH * 0.74f
-        playButtonRect.set((viewW - playW) / 2f, playTop, (viewW + playW) / 2f, playTop + playH)
+        val playLeft = marginX + diffAreaW + contentW * 0.04f
+        playButtonRect.set(playLeft, rowY, viewW - marginX, rowY + rowH)
 
         // Game Over butonları
-        val endBtnW = contentW * 0.46f
-        val endBtnH = (viewH * 0.072f).coerceIn(82f, 125f)
-        val endTop = viewH * 0.54f
-        retryButtonRect.set(marginX, endTop, marginX + endBtnW, endTop + endBtnH)
-        menuButtonRect.set(viewW - marginX - endBtnW, endTop, viewW - marginX, endTop + endBtnH)
+        val endBtnW = (viewW * 0.22f).coerceIn(220f, 360f)
+        val endBtnH = (viewH * 0.115f).coerceIn(74f, 118f)
+        val endGap = 36f
+        val endTop = viewH * 0.57f
+        val totalW = endBtnW * 2f + endGap
+        val startX = (viewW - totalW) / 2f
+        retryButtonRect.set(startX, endTop, startX + endBtnW, endTop + endBtnH)
+        menuButtonRect.set(startX + endBtnW + endGap, endTop, startX + totalW, endTop + endBtnH)
     }
 
     private fun startNewMatch() {
@@ -267,7 +282,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         activeDpadDir = null
         shakeIntensity = 0f
         tickAccumulator = 0L
-        countdownRemaining = 1600L // Kısa geri sayım: 3..2..1
+        countdownRemaining = 1600L
 
         calculateLayout()
         spawnBikes(selectedPlayerCount)
@@ -278,60 +293,60 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private fun spawnBikes(count: Int) {
         val c = config.cols
         val r = config.rows
-        val padX = (c * 0.16f).toInt().coerceAtLeast(4)
-        val padY = (r * 0.14f).toInt().coerceAtLeast(5)
+        val padX = (c * 0.12f).toInt().coerceAtLeast(5)
+        val padY = (r * 0.16f).toInt().coerceAtLeast(4)
         val midX = c / 2
         val midY = r / 2
 
         val spawns = when (count) {
             2 -> listOf(
-                Triple(midX, r - padY, Direction.UP),
-                Triple(midX, padY, Direction.DOWN)
+                Triple(padX, midY, Direction.RIGHT),
+                Triple(c - padX, midY, Direction.LEFT)
             )
             3 -> listOf(
-                Triple(midX, r - padY, Direction.UP),
-                Triple(padX, padY, Direction.DOWN),
-                Triple(c - padX, padY, Direction.DOWN)
+                Triple(padX, midY, Direction.RIGHT),
+                Triple(c - padX, padY, Direction.LEFT),
+                Triple(c - padX, r - padY, Direction.LEFT)
             )
             4 -> listOf(
-                Triple(midX, r - padY, Direction.UP),
-                Triple(midX, padY, Direction.DOWN),
-                Triple(padX, midY, Direction.RIGHT),
-                Triple(c - padX, midY, Direction.LEFT)
-            )
-            5 -> listOf(
-                Triple(midX, r - padY, Direction.UP),
-                Triple(padX, padY, Direction.DOWN),
-                Triple(c - padX, padY, Direction.DOWN),
-                Triple(padX, midY + 4, Direction.RIGHT),
-                Triple(c - padX, midY + 4, Direction.LEFT)
-            )
-            6 -> listOf(
-                Triple(c / 3, r - padY, Direction.UP),
-                Triple((c * 2) / 3, padY, Direction.DOWN),
-                Triple(c / 3, padY, Direction.DOWN),
-                Triple((c * 2) / 3, r - padY, Direction.UP),
-                Triple(padX, midY, Direction.RIGHT),
-                Triple(c - padX, midY, Direction.LEFT)
-            )
-            7 -> listOf(
-                Triple(midX, r - padY, Direction.UP),
-                Triple(padX, padY, Direction.DOWN),
-                Triple(midX, padY, Direction.DOWN),
-                Triple(c - padX, padY, Direction.DOWN),
                 Triple(padX, midY, Direction.RIGHT),
                 Triple(c - padX, midY, Direction.LEFT),
-                Triple(padX, r - padY - 2, Direction.RIGHT)
+                Triple(midX, padY, Direction.DOWN),
+                Triple(midX, r - padY, Direction.UP)
             )
-            else -> listOf(
-                Triple(c / 3, r - padY, Direction.UP),
-                Triple((c * 2) / 3, r - padY, Direction.UP),
+            5 -> listOf(
+                Triple(padX, midY, Direction.RIGHT),
+                Triple(c - padX, padY, Direction.LEFT),
+                Triple(c - padX, r - padY, Direction.LEFT),
+                Triple(midX, padY, Direction.DOWN),
+                Triple(midX, r - padY, Direction.UP)
+            )
+            6 -> listOf(
+                Triple(padX, r / 3, Direction.RIGHT),
+                Triple(c - padX, r / 3, Direction.LEFT),
+                Triple(padX, (r * 2) / 3, Direction.RIGHT),
+                Triple(c - padX, (r * 2) / 3, Direction.LEFT),
+                Triple(midX, padY, Direction.DOWN),
+                Triple(midX, r - padY, Direction.UP)
+            )
+            7 -> listOf(
+                Triple(padX, r / 3, Direction.RIGHT),
+                Triple(c - padX, r / 3, Direction.LEFT),
+                Triple(padX, (r * 2) / 3, Direction.RIGHT),
+                Triple(c - padX, (r * 2) / 3, Direction.LEFT),
                 Triple(c / 3, padY, Direction.DOWN),
                 Triple((c * 2) / 3, padY, Direction.DOWN),
+                Triple(midX, r - padY, Direction.UP)
+            )
+            else -> listOf(
                 Triple(padX, r / 3, Direction.RIGHT),
                 Triple(padX, (r * 2) / 3, Direction.RIGHT),
                 Triple(c - padX, r / 3, Direction.LEFT),
-                Triple(c - padX, (r * 2) / 3, Direction.LEFT)
+                Triple(c - padX, (r * 2) / 3, Direction.LEFT),
+                Triple(c / 3, padY, Direction.DOWN),
+                Triple((c * 2) / 3, padY, Direction.DOWN),
+                Triple(c / 3, r - padY, Direction.UP),
+                Triple((c * 2) / 3, r - padY, Direction.UP)
             )
         }
 
@@ -355,15 +370,17 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private fun rebuildTrailBitmap() {
         val w = arenaRect.width().toInt().coerceAtLeast(1)
         val h = arenaRect.height().toInt().coerceAtLeast(1)
-        if (trailBitmap == null || trailBitmap!!.width != w || trailBitmap!!.height != h) {
-            trailBitmap?.recycle()
+        if (trailBitmap == null || trailBitmap!!.width != w || trailBitmap!!.height != h || trailBitmap!!.isRecycled) {
+            try {
+                trailBitmap?.recycle()
+            } catch (_: Throwable) {
+            }
             trailBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             trailCanvas = Canvas(trailBitmap!!)
         }
         val tc = trailCanvas ?: return
         tc.drawColor(Color.parseColor("#080D1C"))
 
-        // Hafif neon ızgara çizgileri sadece bir kez çizilir
         for (x in 0..config.cols) {
             val px = x * cellSize
             tc.drawLine(px, 0f, px, h.toFloat(), gridLinePaint)
@@ -373,7 +390,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             tc.drawLine(0f, py, w.toFloat(), py, gridLinePaint)
         }
 
-        // Mevcut dolu hücreleri çiz (ekran dönüşünde kaybolmaması için)
         for (y in 0 until config.rows) {
             for (x in 0 until config.cols) {
                 val id = grid[y * config.cols + x]
@@ -396,7 +412,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     }
 
     private fun update(dtMs: Long) {
-        // Partikül güncelleme
         val dtSec = dtMs / 1000f
         var pIdx = particles.size - 1
         while (pIdx >= 0) {
@@ -439,7 +454,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         val aliveBefore = bikes.count { it.alive }
         val tc = trailCanvas
 
-        // 1. Hamle kararları (Oyuncu input buffer'dan, botlar AI'dan)
         for (bike in bikes) {
             if (!bike.alive) continue
             if (bike.isPlayer) {
@@ -450,7 +464,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             }
         }
 
-        // 2. Hedef hücreleri hesapla
         val nextX = IntArray(bikes.size)
         val nextY = IntArray(bikes.size)
         val crashed = BooleanArray(bikes.size)
@@ -461,7 +474,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             nextX[i] = b.x + b.dir.dx
             nextY[i] = b.y + b.dir.dy
 
-            // Duvar veya mevcut iz çarpışması
             if (nextX[i] < 0 || nextX[i] >= config.cols || nextY[i] < 0 || nextY[i] >= config.rows) {
                 crashed[i] = true
             } else if (grid[nextY[i] * config.cols + nextX[i]] != 0) {
@@ -469,7 +481,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             }
         }
 
-        // 3. Aynı kareye kafa kafaya girme çarpışması
         for (i in bikes.indices) {
             if (!bikes[i].alive || crashed[i]) continue
             for (j in i + 1 until bikes.size) {
@@ -481,7 +492,6 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             }
         }
 
-        // 4. Hareketi uygula ve ölenleri patlat
         for (i in bikes.indices) {
             val b = bikes[i]
             if (!b.alive) continue
@@ -502,19 +512,18 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             }
         }
 
-        // 5. Oyun bitiş kontrolü
         val player = bikes.firstOrNull { it.isPlayer }
         val aliveAfter = bikes.count { it.alive }
 
         if (player != null && !player.alive) {
-            finishMatch(won = false, aliveCount = aliveAfter)
+            finishMatch(won = false)
         } else if (aliveAfter <= 1 && player != null && player.alive) {
             lastPlacement = 1
-            finishMatch(won = true, aliveCount = aliveAfter)
+            finishMatch(won = true)
         }
     }
 
-    private fun finishMatch(won: Boolean, aliveCount: Int) {
+    private fun finishMatch(won: Boolean) {
         totalRounds++
         if (won) {
             playerWins++
@@ -551,7 +560,14 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     }
 
     private fun drawFrame() {
-        val canvas = holder.lockCanvas() ?: return
+        val sh = holder ?: return
+        if (!sh.surface.isValid) return
+        val canvas = try {
+            sh.lockCanvas()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
         try {
             synchronized(stateLock) {
                 canvas.drawRect(0f, 0f, viewW, viewH, bgPaint)
@@ -561,7 +577,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
                     return
                 }
 
-                // Ekran titremesi
+                // Arena + Efektler
                 canvas.save()
                 if (shakeIntensity > 0f) {
                     val sx = (Random.nextFloat() - 0.5f) * shakeIntensity
@@ -569,13 +585,16 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
                     canvas.translate(sx, sy)
                 }
 
-                drawHud(canvas)
                 drawArena(canvas)
                 drawBikes(canvas)
                 drawParticles(canvas)
                 canvas.restore()
 
+                // Sol panel: Joystick/D-pad
                 drawDpad(canvas)
+
+                // Sağ panel: HUD + Mini Menü
+                drawRightHud(canvas)
 
                 if (gameState == GameState.COUNTDOWN) {
                     drawCountdownOverlay(canvas)
@@ -583,35 +602,67 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
                     drawGameOverOverlay(canvas)
                 }
             }
+        } catch (_: Throwable) {
+            // Yüzey anlık olarak kapandıysa uygulamayı düşürme
         } finally {
-            holder.unlockCanvasAndPost(canvas)
+            try {
+                if (sh.surface.isValid) {
+                    sh.unlockCanvasAndPost(canvas)
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    private fun drawHud(canvas: Canvas) {
+    private fun drawRightHud(canvas: Canvas) {
         val aliveCount = bikes.count { it.alive }
-        val cy = hudHeight * 0.58f
+        val cx = viewW - rightPanelW / 2f
+        val titleSize = (rightPanelW * 0.11f).coerceIn(18f, 28f)
+        val valSize = (rightPanelW * 0.18f).coerceIn(28f, 48f)
 
-        textPaint.textSize = (hudHeight * 0.28f).coerceIn(26f, 44f)
+        // KALAN
+        subTextPaint.textSize = titleSize
+        subTextPaint.color = Color.parseColor("#64748B")
+        canvas.drawText("KALAN", cx, viewH * 0.17f, subTextPaint)
+        textPaint.textSize = valSize
         textPaint.color = Color.parseColor("#00F0FF")
-        textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("KALAN: $aliveCount/$selectedPlayerCount", 32f, cy, textPaint)
+        canvas.drawText("$aliveCount/$selectedPlayerCount", cx, viewH * 0.25f, textPaint)
 
-        textPaint.color = Color.parseColor("#E2E8F0")
-        textPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText(selectedDifficulty.label, viewW / 2f, cy, textPaint)
+        // ZORLUK
+        subTextPaint.textSize = titleSize
+        canvas.drawText("MOD", cx, viewH * 0.40f, subTextPaint)
+        textPaint.textSize = (valSize * 0.78f)
+        textPaint.color = when (selectedDifficulty) {
+            Difficulty.EASY -> Color.parseColor("#39FF14")
+            Difficulty.MEDIUM -> Color.parseColor("#FF9900")
+            Difficulty.HARD -> Color.parseColor("#FF2E63")
+        }
+        canvas.drawText(selectedDifficulty.label, cx, viewH * 0.475f, textPaint)
 
+        // SKOR
+        subTextPaint.textSize = titleSize
+        canvas.drawText("GALİBİYET", cx, viewH * 0.62f, subTextPaint)
+        textPaint.textSize = valSize
         textPaint.color = Color.parseColor("#39FF14")
-        textPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("SKOR: $playerWins/$totalRounds", viewW - 32f, cy, textPaint)
+        canvas.drawText("$playerWins/$totalRounds", cx, viewH * 0.70f, textPaint)
 
-        textPaint.textAlign = Paint.Align.CENTER
+        // MENÜ butonu
+        btnBgPaint.color = Color.parseColor("#0D1528")
+        btnStrokePaint.color = Color.parseColor("#334155")
+        btnStrokePaint.strokeWidth = 3f
+        canvas.drawRoundRect(inGameMenuRect, 16f, 16f, btnBgPaint)
+        canvas.drawRoundRect(inGameMenuRect, 16f, 16f, btnStrokePaint)
+        textPaint.textSize = (inGameMenuRect.height() * 0.36f).coerceIn(20f, 32f)
+        textPaint.color = Color.parseColor("#CBD5E1")
+        canvas.drawText("MENÜ", inGameMenuRect.centerX(), inGameMenuRect.centerY() + textPaint.textSize * 0.34f, textPaint)
     }
 
     private fun drawArena(canvas: Canvas) {
         canvas.drawRect(arenaRect, arenaBgPaint)
         trailBitmap?.let { bmp ->
-            canvas.drawBitmap(bmp, arenaRect.left, arenaRect.top, null)
+            if (!bmp.isRecycled) {
+                canvas.drawBitmap(bmp, arenaRect.left, arenaRect.top, null)
+            }
         }
         canvas.drawRect(arenaRect, borderGlowPaint)
         canvas.drawRect(arenaRect, borderPaint)
@@ -646,14 +697,12 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         val cy = dpadCenterY
         val r = dpadRadius
 
-        // Dış çember
         btnBgPaint.color = Color.parseColor("#111B33")
         canvas.drawCircle(cx, cy, r, btnBgPaint)
         btnStrokePaint.color = Color.parseColor("#334155")
         btnStrokePaint.strokeWidth = 4f
         canvas.drawCircle(cx, cy, r, btnStrokePaint)
 
-        // 4 yön üçgeni
         val arrowOffset = r * 0.56f
         val arrowSize = r * 0.24f
 
@@ -662,15 +711,18 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         drawDirectionTriangle(canvas, cx - arrowOffset, cy, arrowSize, Direction.LEFT)
         drawDirectionTriangle(canvas, cx + arrowOffset, cy, arrowSize, Direction.RIGHT)
 
-        // Merkez neon düğme (aktif yöne doğru hafif kayar -> joystick hissiyatı)
         val knobOffset = r * 0.20f
         val kx = cx + (activeDpadDir?.dx ?: 0) * knobOffset
         val ky = cy + (activeDpadDir?.dy ?: 0) * knobOffset
         btnBgPaint.color = if (activeDpadDir != null) Color.parseColor("#00F0FF") else Color.parseColor("#1E293B")
-        canvas.drawCircle(kx, ky, r * 0.24f, btnBgPaint)
+        canvas.drawCircle(kx, ky, r * 0.23f, btnBgPaint)
         btnStrokePaint.color = Color.parseColor("#00F0FF")
         btnStrokePaint.strokeWidth = 3f
-        canvas.drawCircle(kx, ky, r * 0.24f, btnStrokePaint)
+        canvas.drawCircle(kx, ky, r * 0.23f, btnStrokePaint)
+
+        subTextPaint.textSize = (leftPanelW * 0.055f).coerceIn(18f, 26f)
+        subTextPaint.color = Color.parseColor("#475569")
+        canvas.drawText("YÖN", cx, cy - r - 24f, subTextPaint)
     }
 
     private fun drawDirectionTriangle(
@@ -715,14 +767,13 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     private fun drawCountdownOverlay(canvas: Canvas) {
         val number = ((countdownRemaining / 520L) + 1L).coerceIn(1L, 3L)
-        textPaint.textSize = (arenaRect.width() * 0.30f).coerceIn(90f, 210f)
+        textPaint.textSize = (arenaRect.height() * 0.34f).coerceIn(80f, 200f)
         textPaint.color = Color.parseColor("#00F0FF")
-        canvas.drawText("$number", arenaRect.centerX(), arenaRect.centerY() + 40f, textPaint)
+        canvas.drawText("$number", arenaRect.centerX(), arenaRect.centerY() + textPaint.textSize * 0.34f, textPaint)
     }
 
     private fun drawMenu(canvas: Canvas) {
-        // Arka plan neon ızgara süslemesi
-        val step = (viewW / 14f).coerceAtLeast(50f)
+        val step = (viewH / 10f).coerceAtLeast(50f)
         var x = 0f
         while (x < viewW) {
             canvas.drawLine(x, 0f, x, viewH, gridLinePaint)
@@ -736,24 +787,24 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         // Başlık
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = (viewW * 0.145f).coerceIn(72f, 150f)
+        textPaint.textSize = (viewH * 0.135f).coerceIn(64f, 140f)
         textPaint.color = Color.parseColor("#4400F0FF")
         canvas.drawText("NEON TRON", viewW / 2f + 4f, viewH * 0.21f + 4f, textPaint)
         textPaint.color = Color.parseColor("#00F0FF")
         canvas.drawText("NEON TRON", viewW / 2f, viewH * 0.21f, textPaint)
 
-        subTextPaint.textSize = (viewW * 0.038f).coerceIn(24f, 40f)
+        subTextPaint.textSize = (viewH * 0.036f).coerceIn(22f, 36f)
         subTextPaint.color = Color.parseColor("#94A3B8")
-        canvas.drawText("2D OFFLINE ARENA", viewW / 2f, viewH * 0.265f, subTextPaint)
+        canvas.drawText("2D OFFLINE ARENA", viewW / 2f, viewH * 0.27f, subTextPaint)
 
         // Motor sayısı seçimi
         val previewCfg = ArenaConfig.forPlayerCount(selectedPlayerCount)
         subTextPaint.color = Color.parseColor("#E2E8F0")
-        subTextPaint.textSize = (viewW * 0.040f).coerceIn(26f, 42f)
+        subTextPaint.textSize = (viewH * 0.036f).coerceIn(22f, 36f)
         canvas.drawText(
             "MOTOR SAYISI: $selectedPlayerCount (${selectedPlayerCount - 1} BOT)  •  ${previewCfg.cols}×${previewCfg.rows}",
             viewW / 2f,
-            viewH * 0.405f,
+            viewH * 0.36f,
             subTextPaint
         )
 
@@ -765,15 +816,17 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             canvas.drawRoundRect(rect, 18f, 18f, btnBgPaint)
             canvas.drawRoundRect(rect, 18f, 18f, btnStrokePaint)
 
-            textPaint.textSize = (rect.height() * 0.42f).coerceIn(28f, 48f)
+            textPaint.textSize = (rect.height() * 0.44f).coerceIn(28f, 52f)
             textPaint.color = if (selected) Color.parseColor("#00F0FF") else Color.parseColor("#CBD5E1")
             canvas.drawText("$count", rect.centerX(), rect.centerY() + textPaint.textSize * 0.35f, textPaint)
         }
 
-        // Zorluk seçimi
+        // Alt sol başlık: Zorluk
+        val diffLeft = diffButtons.first().second.left
+        val diffRight = diffButtons.last().second.right
         subTextPaint.color = Color.parseColor("#E2E8F0")
-        subTextPaint.textSize = (viewW * 0.040f).coerceIn(26f, 42f)
-        canvas.drawText("YAPAY ZEKA ZORLUĞU", viewW / 2f, viewH * 0.565f, subTextPaint)
+        subTextPaint.textSize = (viewH * 0.035f).coerceIn(22f, 34f)
+        canvas.drawText("YAPAY ZEKA ZORLUĞU", (diffLeft + diffRight) / 2f, viewH * 0.62f, subTextPaint)
 
         for ((diff, rect) in diffButtons) {
             val selected = (diff == selectedDifficulty)
@@ -788,35 +841,33 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             canvas.drawRoundRect(rect, 20f, 20f, btnBgPaint)
             canvas.drawRoundRect(rect, 20f, 20f, btnStrokePaint)
 
-            textPaint.textSize = (rect.height() * 0.36f).coerceIn(26f, 42f)
+            textPaint.textSize = (rect.height() * 0.34f).coerceIn(24f, 44f)
             textPaint.color = if (selected) accent else Color.parseColor("#CBD5E1")
             canvas.drawText(diff.label, rect.centerX(), rect.centerY() + textPaint.textSize * 0.35f, textPaint)
         }
 
         // OYNA butonu
         btnBgPaint.color = Color.parseColor("#00F0FF")
-        canvas.drawRoundRect(playButtonRect, 28f, 28f, btnBgPaint)
-        textPaint.textSize = (playButtonRect.height() * 0.44f).coerceIn(38f, 64f)
+        canvas.drawRoundRect(playButtonRect, 26f, 26f, btnBgPaint)
+        textPaint.textSize = (playButtonRect.height() * 0.44f).coerceIn(36f, 64f)
         textPaint.color = Color.parseColor("#060913")
         canvas.drawText("OYNA", playButtonRect.centerX(), playButtonRect.centerY() + textPaint.textSize * 0.35f, textPaint)
 
-        // Alt bilgi
         subTextPaint.color = Color.parseColor("#64748B")
-        subTextPaint.textSize = (viewW * 0.032f).coerceIn(20f, 32f)
-        canvas.drawText("Alttaki yön tuşları veya ekranda kaydırarak oyna", viewW / 2f, viewH * 0.90f, subTextPaint)
+        subTextPaint.textSize = (viewH * 0.030f).coerceIn(18f, 28f)
+        canvas.drawText("Soldaki joystick veya arenada kaydırarak oyna", viewW / 2f, viewH * 0.90f, subTextPaint)
     }
 
     private fun drawGameOverOverlay(canvas: Canvas) {
-        // Yarı saydam koyu örtü
         btnBgPaint.color = Color.parseColor("#CC060913")
         canvas.drawRect(0f, 0f, viewW, viewH, btnBgPaint)
 
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = (viewW * 0.095f).coerceIn(48f, 100f)
+        textPaint.textSize = (viewH * 0.10f).coerceIn(48f, 100f)
         textPaint.color = lastResultColor
-        canvas.drawText(lastResultText, viewW / 2f, viewH * 0.43f, textPaint)
+        canvas.drawText(lastResultText, viewW / 2f, viewH * 0.40f, textPaint)
 
-        subTextPaint.textSize = (viewW * 0.042f).coerceIn(26f, 44f)
+        subTextPaint.textSize = (viewH * 0.042f).coerceIn(24f, 42f)
         subTextPaint.color = Color.parseColor("#E2E8F0")
         canvas.drawText(
             "Galibiyet: $playerWins / $totalRounds   •   Zorluk: ${selectedDifficulty.label}",
@@ -825,14 +876,12 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             subTextPaint
         )
 
-        // TEKRAR
         btnBgPaint.color = Color.parseColor("#00F0FF")
         canvas.drawRoundRect(retryButtonRect, 22f, 22f, btnBgPaint)
-        textPaint.textSize = (retryButtonRect.height() * 0.38f).coerceIn(28f, 46f)
+        textPaint.textSize = (retryButtonRect.height() * 0.38f).coerceIn(26f, 46f)
         textPaint.color = Color.parseColor("#060913")
         canvas.drawText("TEKRAR", retryButtonRect.centerX(), retryButtonRect.centerY() + textPaint.textSize * 0.35f, textPaint)
 
-        // MENÜ
         btnBgPaint.color = Color.parseColor("#0D1528")
         btnStrokePaint.color = Color.parseColor("#00F0FF")
         btnStrokePaint.strokeWidth = 4f
@@ -883,6 +932,10 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
                 }
 
                 GameState.COUNTDOWN, GameState.PLAYING -> {
+                    if (event.action == MotionEvent.ACTION_DOWN && inGameMenuRect.contains(x, y)) {
+                        gameState = GameState.MENU
+                        return true
+                    }
                     handleGameplayTouch(event, x, y)
                 }
             }
@@ -895,7 +948,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                if (y >= dpadAreaTop - 30f) {
+                if (x <= leftPanelW + 40f) {
                     isSwiping = false
                     updateDpadDirection(x, y, player)
                 } else {
@@ -905,12 +958,12 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!isSwiping && y >= dpadAreaTop - 80f) {
+                if (!isSwiping && x <= leftPanelW + 100f) {
                     updateDpadDirection(x, y, player)
                 } else if (isSwiping) {
                     val dx = x - swipeStartX
                     val dy = y - swipeStartY
-                    val threshold = 48f
+                    val threshold = 44f
                     if (abs(dx) > threshold || abs(dy) > threshold) {
                         val dir = if (abs(dx) > abs(dy)) {
                             if (dx > 0) Direction.RIGHT else Direction.LEFT
@@ -934,7 +987,7 @@ class TronGameView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private fun updateDpadDirection(x: Float, y: Float, player: Bike) {
         val dx = x - dpadCenterX
         val dy = y - dpadCenterY
-        if (abs(dx) < 18f && abs(dy) < 18f) return
+        if (abs(dx) < 16f && abs(dy) < 16f) return
         val dir = if (abs(dx) > abs(dy)) {
             if (dx > 0) Direction.RIGHT else Direction.LEFT
         } else {

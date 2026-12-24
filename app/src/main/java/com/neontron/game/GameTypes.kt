@@ -43,6 +43,9 @@ enum class GameState {
     GAME_OVER
 }
 
+/**
+ * Yatay (Landscape) telefon ekranlarına göre ölçeklenen arena boyutları.
+ */
 data class ArenaConfig(
     val cols: Int,
     val rows: Int,
@@ -50,13 +53,13 @@ data class ArenaConfig(
 ) {
     companion object {
         fun forPlayerCount(count: Int): ArenaConfig = when (count) {
-            2 -> ArenaConfig(cols = 40, rows = 52, tickMs = 68L)
-            3 -> ArenaConfig(cols = 46, rows = 60, tickMs = 70L)
-            4 -> ArenaConfig(cols = 52, rows = 68, tickMs = 72L)
-            5 -> ArenaConfig(cols = 58, rows = 76, tickMs = 74L)
-            6 -> ArenaConfig(cols = 64, rows = 84, tickMs = 76L)
-            7 -> ArenaConfig(cols = 68, rows = 90, tickMs = 78L)
-            else -> ArenaConfig(cols = 74, rows = 96, tickMs = 80L)
+            2 -> ArenaConfig(cols = 56, rows = 36, tickMs = 68L)
+            3 -> ArenaConfig(cols = 64, rows = 40, tickMs = 70L)
+            4 -> ArenaConfig(cols = 72, rows = 44, tickMs = 72L)
+            5 -> ArenaConfig(cols = 80, rows = 48, tickMs = 74L)
+            6 -> ArenaConfig(cols = 88, rows = 52, tickMs = 76L)
+            7 -> ArenaConfig(cols = 96, rows = 56, tickMs = 78L)
+            else -> ArenaConfig(cols = 104, rows = 60, tickMs = 80L)
         }
     }
 }
